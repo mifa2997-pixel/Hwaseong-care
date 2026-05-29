@@ -1,11 +1,30 @@
 // ═══════════════════════════════════════════════════════
+//  ★ Firebase 초기화
+// ═══════════════════════════════════════════════════════
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+import { getFirestore, doc, getDoc, setDoc, collection, addDoc, getDocs, deleteDoc, query, orderBy } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+import { getStorage, ref, uploadBytes, getDownloadURL, deleteObject } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-storage.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyCi0zfGeREspKPG0v31Lma4YTijBxdIILo",
+  authDomain: "hwaseong-care-backend.firebaseapp.com",
+  projectId: "hwaseong-care-backend",
+  storageBucket: "hwaseong-care-backend.firebasestorage.app",
+  messagingSenderId: "128680197836",
+  appId: "1:128680197836:web:11e083b315d64851fa4c69"
+};
+
+const firebaseApp = initializeApp(firebaseConfig);
+const db = getFirestore(firebaseApp);
+const storage = getStorage(firebaseApp);
+
+// ═══════════════════════════════════════════════════════
 //  ★ 네이버 클라우드 플랫폼 Client ID
 // ═══════════════════════════════════════════════════════
 const NAVER_CLIENT_ID = 'z7obv9rdd3';
-const NAVER_CLIENT_SECRET = 'hF2rGsMfrbIC26IDf93E6Tp1O93YFvj0NtRwWMWj';
 
 const API = {
-  staticMap:    'https://naveropenapi.apigw.ntruss.com/map-static/v2/raster',
+  staticMap:    '/api/map',
   geocode:      'https://naveropenapi.apigw.ntruss.com/map-geocode/v2/geocode',
   directions5:  'https://naveropenapi.apigw.ntruss.com/map-direction/v1/driving',
   directions15: 'https://naveropenapi.apigw.ntruss.com/map-direction-15/v1/driving',
@@ -23,7 +42,6 @@ const CENTERS = [
 ];
 
 // ─── 기관별 로그인 코드 & 비밀번호 ──────────────────────
-// ※ 각 기관 관리자에게 개별 안내하세요
 const CODES = {
   'CTR001': { pw: 'care@001', name: '지역아동센터 LH행복꿈터에스라' },
   'CTR002': { pw: 'care@002', name: '지역아동센터 온사랑' },
@@ -36,7 +54,7 @@ const CODES = {
 
 const STATE = {
   slots:{}, posts:{}, profiles:{},
-  loggedIn:null, selectedFile:null,
+  loggedIn:null, selectedFile:null, selectedFileObj:null,
   zoom:14, filter:'all',
   centerLat:37.0775, centerLng:126.9748,
   currentCenter:null,
@@ -79,10 +97,40 @@ function showTab(tab) {
 }
 
 // ═══════════════════════════════════════════════════════
-//  STATIC MAP API
+//  FIREBASE - 데이터 불러오기 (앱 시작 시)
+// ═══════════════════════════════════════════════════════
+async function loadAllFromFirebase() {
+  try {
+    // 1) 잔여 자리 불러오기
+    for (const c of CENTERS) {
+      const snap = await getDoc(doc(db, 'slots', c.id));
+      if (snap.exists()) STATE.slots[c.id] = snap.data().value ?? 0;
+    }
+
+    // 2) 기관 소개 불러오기
+    for (const c of CENTERS) {
+      const snap = await getDoc(doc(db, 'profiles', c.id));
+      if (snap.exists()) STATE.profiles[c.id] = snap.data();
+    }
+
+    // 3) 공지사항 불러오기
+    for (const c of CENTERS) {
+      const q = query(collection(db, 'posts', c.id, 'items'), orderBy('createdAt', 'desc'));
+      const snap = await getDocs(q);
+      STATE.posts[c.id] = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    }
+
+    buildSidebar();
+    buildList();
+  } catch (e) {
+    console.warn('Firebase 불러오기 오류:', e);
+  }
+}
+
+// ═══════════════════════════════════════════════════════
+//  STATIC MAP API (Vercel 프록시 사용)
 // ═══════════════════════════════════════════════════════
 function buildMapUrl(lat, lng, zoom, w, h) {
-  if (NAVER_CLIENT_ID === 'YOUR_NAVER_CLIENT_ID') return '';
   const colorMap = { '지역아동센터':'26A69A', '다함께돌봄센터':'4CAF50', '작은도서관':'FFD600' };
   let url = API.staticMap
     + '?center=' + lng + ',' + lat
@@ -97,15 +145,13 @@ function buildMapUrl(lat, lng, zoom, w, h) {
 }
 
 function buildMiniMapUrl(lat, lng) {
-  if (NAVER_CLIENT_ID === 'YOUR_NAVER_CLIENT_ID') return '';
   return API.staticMap
     + '?center=' + lng + ',' + lat
     + '&level=17&w=270&h=120&scale=2&lang=ko'
-    + '&markers=type:d|size:mid|pos:' + lng + '%20' + lat + '|color:FF5722'
-    + '&X-NCP-APIGW-API-KEY-ID=' + NAVER_CLIENT_ID;
+    + '&markers=type:d|size:mid|pos:' + lng + '%20' + lat + '|color:FF5722';
 }
 
-async function loadStaticMap(lat, lng) {
+function loadStaticMap(lat, lng) {
   const area = document.getElementById('map-area');
   const img  = document.getElementById('static-map-img');
   const w = area.clientWidth || 800;
@@ -114,22 +160,7 @@ async function loadStaticMap(lat, lng) {
   const clng = lng || STATE.centerLng;
   document.getElementById('map-loading').style.display = 'flex';
   img.style.opacity = '0';
-  const url = buildMapUrl(clat, clng, STATE.zoom, w, h);
-  try {
-    const res = await fetch(url, {
-      headers: {
-        'X-NCP-APIGW-API-KEY-ID': NAVER_CLIENT_ID,
-        'X-NCP-APIGW-API-KEY': NAVER_CLIENT_SECRET
-      }
-    });
-    const blob = await res.blob();
-    img.src = URL.createObjectURL(blob);
-    img.style.opacity = '1';
-    document.getElementById('map-loading').style.display = 'none';
-    renderMarkerOverlay();
-  } catch (e) {
-    onMapError();
-  }
+  img.src = buildMapUrl(clat, clng, STATE.zoom, w, h);
 }
 
 function onMapLoaded() {
@@ -160,7 +191,7 @@ function showMapFallback() {
       <text x="50%" y="52%" text-anchor="middle" fill="#81C784" font-size="16" font-family="'Gaegu',cursive" font-weight="700" opacity=".6">🌿 향남읍 🌿</text>
       <rect x="50%" y="5" width="320" height="44" rx="12" fill="white" fill-opacity=".92" transform="translate(-160,0)"/>
       <text x="50%" y="22" text-anchor="middle" fill="#388E3C" font-size="12" font-family="'Noto Sans KR',sans-serif" font-weight="700">🗺️ Naver Static Map API 연동 대기중</text>
-      <text x="50%" y="38" text-anchor="middle" fill="#6B7C6B" font-size="10" font-family="'Noto Sans KR',sans-serif">NAVER_CLIENT_ID를 app.js에 입력하면 실제 지도가 표시됩니다</text>
+      <text x="50%" y="38" text-anchor="middle" fill="#6B7C6B" font-size="10" font-family="'Noto Sans KR',sans-serif">잠시 후 다시 시도해 주세요</text>
     </svg>`;
     area.insertBefore(wrap, area.firstChild);
   }
@@ -262,7 +293,6 @@ function setFilter(f, btn) {
 //  GEOCODING + DIRECTIONS API
 // ═══════════════════════════════════════════════════════
 async function geocode(addr) {
-  if (NAVER_CLIENT_ID === 'YOUR_NAVER_CLIENT_ID') return null;
   try {
     const res = await fetch(API.geocode + '?query=' + encodeURIComponent(addr),
       { headers: { 'X-NCP-APIGW-API-KEY-ID': NAVER_CLIENT_ID } });
@@ -274,7 +304,6 @@ async function geocode(addr) {
 }
 
 async function directions(sLat, sLng, gLat, gLng, longDist) {
-  if (NAVER_CLIENT_ID === 'YOUR_NAVER_CLIENT_ID') return null;
   const ep = longDist ? API.directions15 : API.directions5;
   try {
     const url = ep + '?start=' + sLng + ',' + sLat + '&goal=' + gLng + ',' + gLat + '&option=traoptimal';
@@ -301,15 +330,6 @@ async function findRoute() {
   const mw = document.getElementById('dir-map-wrap');
   re.innerHTML = '<div class="dir-loading">🌿 경로를 찾는 중이에요...</div>';
   re.style.display = 'block'; mw.style.display = 'none';
-
-  if (NAVER_CLIENT_ID === 'YOUR_NAVER_CLIENT_ID') {
-    re.innerHTML = `<div class="dir-result">
-      <div style="font-weight:700;color:var(--primary-dark);margin-bottom:6px;">🗺️ API 키 설정 후 이용 가능해요</div>
-      <div style="color:var(--text-muted);font-size:12px;line-height:1.7;">
-        <b>출발:</b> ${startAddr}<br><b>목적지:</b> ${dest.name}
-      </div></div>`;
-    return;
-  }
 
   const sc = await geocode(startAddr);
   if (!sc) { re.innerHTML = '<div class="dir-result" style="color:var(--red);">⚠️ 출발지 주소를 찾을 수 없습니다.</div>'; return; }
@@ -345,8 +365,7 @@ async function findRoute() {
     + '&level=' + routeZoom + '&w=440&h=220&scale=2&lang=ko'
     + '&path=color:0x4CAF50CC|width:4|' + pathStr
     + '&markers=type:d|size:mid|pos:' + sc.lng + '%20' + sc.lat + '|color:FFD600'
-    + '&markers=type:d|size:mid|pos:' + dest.lng + '%20' + dest.lat + '|color:FF5722'
-    + '&X-NCP-APIGW-API-KEY-ID=' + NAVER_CLIENT_ID;
+    + '&markers=type:d|size:mid|pos:' + dest.lng + '%20' + dest.lat + '|color:FF5722';
 
   document.getElementById('dir-map-img').src = routeMapUrl;
   mw.style.display = 'block';
@@ -396,8 +415,8 @@ function buildList() {
   document.getElementById('list-grid').innerHTML = list.map(c => {
     const slots = getSlots(c.id);
     const prof  = STATE.profiles[c.id];
-    const thumb = prof && prof.imgData
-      ? `<div class="list-card-thumb" style="background-image:url('${prof.imgData}')"></div>`
+    const thumb = prof && prof.imgUrl
+      ? `<div class="list-card-thumb" style="background-image:url('${prof.imgUrl}')"></div>`
       : `<div class="list-card-thumb no-img">${typeIcon(c.type)}</div>`;
     return `<div class="list-card" onclick="openProfile('${c.id}')">
       ${thumb}
@@ -437,14 +456,13 @@ function openProfile(id) {
   slotEl.className    = 'prof-slot-chip ' + (slots > 0 ? 'avail' : 'full');
 
   const imgWrap = document.getElementById('prof-img-wrap');
-  if (prof.imgData) {
-    imgWrap.innerHTML = `<img src="${prof.imgData}" alt="기관 사진" class="prof-img"/>`;
+  if (prof.imgUrl) {
+    imgWrap.innerHTML = `<img src="${prof.imgUrl}" alt="기관 사진" class="prof-img"/>`;
     imgWrap.style.display = 'block';
   } else {
     imgWrap.style.display = 'none';
   }
 
-  // 전화 버튼
   document.getElementById('prof-call-btn').href =
     'tel:' + c.phone.replace(/[^0-9]/g, '');
   document.getElementById('prof-call-btn2').onclick = () => {
@@ -479,7 +497,7 @@ function doLogin() {
 }
 
 function doLogout() {
-  STATE.loggedIn = null; STATE.selectedFile = null;
+  STATE.loggedIn = null; STATE.selectedFile = null; STATE.selectedFileObj = null;
   document.getElementById('login-section').style.display = 'block';
   document.getElementById('admin-section').style.display = 'none';
   document.getElementById('login-code').value = '';
@@ -497,68 +515,117 @@ function renderSlotPanel() {
   document.getElementById('slot-input').value = cur;
 }
 
-/* ─ +/- 버튼 ─ */
 function adjustSlot(delta) {
   const inp = document.getElementById('slot-input');
   const v = Math.max(0, Math.min(99, (parseInt(inp.value) || 0) + delta));
   inp.value = v;
-  // 미리보기 갱신
   document.getElementById('slot-preview').textContent = v + '자리';
   document.getElementById('slot-preview').className = 'slot-preview ' + (v > 0 ? 'avail' : 'full');
 }
 
-/* ─ 직접 입력 시 미리보기 ─ */
 function onSlotInput() {
   const v = Math.max(0, Math.min(99, parseInt(document.getElementById('slot-input').value) || 0));
   document.getElementById('slot-preview').textContent = v + '자리';
   document.getElementById('slot-preview').className = 'slot-preview ' + (v > 0 ? 'avail' : 'full');
 }
 
-/* ─ 저장 ─ */
-function saveSlot() {
+/* ── 잔여 자리 저장 → Firebase ── */
+async function saveSlot() {
   if (!STATE.loggedIn) return;
   const val = Math.max(0, Math.min(99, parseInt(document.getElementById('slot-input').value) || 0));
-  STATE.slots[STATE.loggedIn] = val;
-  renderSlotPanel();
-  buildSidebar();
-  buildList();
-  // 지도 상세 패널이 열려 있으면 즉시 반영
-  if (STATE.currentCenter && STATE.currentCenter.id === STATE.loggedIn) {
-    document.getElementById('dp-slot-num').textContent    = val;
-    document.getElementById('dp-slot-status').textContent = val > 0 ? '신청 가능' : '자리 없음';
-    document.getElementById('dp-slot-box').className = 'slot-box ' + (val > 0 ? 'avail' : 'full');
+  try {
+    await setDoc(doc(db, 'slots', STATE.loggedIn), { value: val });
+    STATE.slots[STATE.loggedIn] = val;
+    renderSlotPanel();
+    buildSidebar();
+    buildList();
+    if (STATE.currentCenter && STATE.currentCenter.id === STATE.loggedIn) {
+      document.getElementById('dp-slot-num').textContent    = val;
+      document.getElementById('dp-slot-status').textContent = val > 0 ? '신청 가능' : '자리 없음';
+      document.getElementById('dp-slot-box').className = 'slot-box ' + (val > 0 ? 'avail' : 'full');
+    }
+    showToast('✅ 잔여 자리 ' + val + '자리로 저장했습니다');
+  } catch (e) {
+    console.error(e);
+    showToast('⚠️ 저장 실패: ' + e.message);
   }
-  showToast('✅ 잔여 자리 ' + val + '자리로 저장했습니다');
 }
+
+/* ── 공지 파일 첨부 ── */
 function handleFile(input) {
   if (input.files[0]) {
+    STATE.selectedFileObj = input.files[0];
     STATE.selectedFile = input.files[0].name;
     document.getElementById('file-label').textContent = '📎 ' + input.files[0].name;
   }
 }
-function submitPost() {
+
+/* ── 공지 등록 → Firebase ── */
+async function submitPost() {
   if (!STATE.loggedIn) return;
   const title   = document.getElementById('post-title').value.trim();
   const type    = document.getElementById('post-type').value;
   const content = document.getElementById('post-content').value.trim();
   if (!title)   { showToast('⚠️ 제목을 입력해 주세요'); return; }
   if (!content) { showToast('⚠️ 내용을 입력해 주세요'); return; }
-  const now = new Date();
-  const ds = now.getFullYear() + '.' + String(now.getMonth()+1).padStart(2,'0') + '.' + String(now.getDate()).padStart(2,'0');
-  if (!STATE.posts[STATE.loggedIn]) STATE.posts[STATE.loggedIn] = [];
-  STATE.posts[STATE.loggedIn].unshift({ id: Date.now(), title, type, content, file: STATE.selectedFile, date: ds });
-  document.getElementById('post-title').value = '';
-  document.getElementById('post-content').value = '';
-  document.getElementById('file-label').textContent = '클릭하여 파일 첨부';
-  document.getElementById('file-input').value = '';
-  STATE.selectedFile = null;
-  renderAdminPosts(); showToast('✅ 공지가 등록되었습니다');
+
+  showToast('🌿 등록 중...');
+
+  try {
+    let fileUrl = null;
+    let fileName = null;
+
+    // 파일이 있으면 Firebase Storage에 업로드
+    if (STATE.selectedFileObj) {
+      const fileRef = ref(storage, `posts/${STATE.loggedIn}/${Date.now()}_${STATE.selectedFileObj.name}`);
+      await uploadBytes(fileRef, STATE.selectedFileObj);
+      fileUrl = await getDownloadURL(fileRef);
+      fileName = STATE.selectedFileObj.name;
+    }
+
+    const now = new Date();
+    const date = now.getFullYear() + '.' + String(now.getMonth()+1).padStart(2,'0') + '.' + String(now.getDate()).padStart(2,'0');
+
+    // Firestore에 공지 저장
+    await addDoc(collection(db, 'posts', STATE.loggedIn, 'items'), {
+      title, type, content,
+      fileUrl, fileName,
+      date,
+      createdAt: now.getTime()
+    });
+
+    // 화면 갱신
+    const q = query(collection(db, 'posts', STATE.loggedIn, 'items'), orderBy('createdAt', 'desc'));
+    const snap = await getDocs(q);
+    STATE.posts[STATE.loggedIn] = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+
+    document.getElementById('post-title').value = '';
+    document.getElementById('post-content').value = '';
+    document.getElementById('file-label').textContent = '클릭하여 파일 첨부';
+    document.getElementById('file-input').value = '';
+    STATE.selectedFile = null;
+    STATE.selectedFileObj = null;
+    renderAdminPosts();
+    showToast('✅ 공지가 등록되었습니다');
+  } catch (e) {
+    console.error(e);
+    showToast('⚠️ 등록 실패: ' + e.message);
+  }
 }
-function deletePost(id) {
+
+/* ── 공지 삭제 → Firebase ── */
+async function deletePost(id) {
   if (!STATE.loggedIn) return;
-  STATE.posts[STATE.loggedIn] = (STATE.posts[STATE.loggedIn]||[]).filter(p => p.id !== id);
-  renderAdminPosts(); showToast('🗑️ 삭제되었습니다');
+  try {
+    await deleteDoc(doc(db, 'posts', STATE.loggedIn, 'items', id));
+    STATE.posts[STATE.loggedIn] = (STATE.posts[STATE.loggedIn]||[]).filter(p => p.id !== id);
+    renderAdminPosts();
+    showToast('🗑️ 삭제되었습니다');
+  } catch (e) {
+    showToast('⚠️ 삭제 실패: ' + e.message);
+  }
 }
+
 function renderAdminPosts() {
   const posts = getPosts(STATE.loggedIn);
   document.getElementById('admin-posts').innerHTML = posts.length === 0
@@ -567,10 +634,11 @@ function renderAdminPosts() {
         <div class="post-item-icon">${p.type.split(' ')[0]}</div>
         <div class="post-item-body">
           <div class="post-item-title">${p.title}</div>
-          <div class="post-item-meta">${p.type} · ${p.date}${p.file?' · 📎 '+p.file:''}</div>
+          <div class="post-item-meta">${p.type} · ${p.date}${p.fileName?' · 📎 '+p.fileName:''}</div>
           <div class="post-item-desc">${p.content}</div>
+          ${p.fileUrl ? `<a href="${p.fileUrl}" target="_blank" style="font-size:11px;color:var(--primary-dark);">📎 첨부파일 보기</a>` : ''}
         </div>
-        <button class="post-delete" onclick="deletePost(${p.id})">🗑️</button>
+        <button class="post-delete" onclick="deletePost('${p.id}')">🗑️</button>
       </div>`).join('');
 }
 
@@ -580,8 +648,8 @@ function renderProfileAdmin() {
   const prof = STATE.profiles[id] || {};
   document.getElementById('prof-desc-input').value = prof.desc || '';
   const preview = document.getElementById('prof-img-preview');
-  if (prof.imgData) {
-    preview.innerHTML = `<img src="${prof.imgData}" alt="미리보기" style="max-width:100%;border-radius:10px;"/>`;
+  if (prof.imgUrl) {
+    preview.innerHTML = `<img src="${prof.imgUrl}" alt="미리보기" style="max-width:100%;border-radius:10px;"/>`;
   } else {
     preview.innerHTML = '<span style="color:var(--text-muted);font-size:12px;">등록된 사진이 없습니다</span>';
   }
@@ -592,43 +660,100 @@ function handleProfileImg(input) {
   const reader = new FileReader();
   reader.onload = e => {
     if (!STATE.profiles[STATE.loggedIn]) STATE.profiles[STATE.loggedIn] = {};
-    STATE.profiles[STATE.loggedIn]._pendingImg = e.target.result;
+    STATE.profiles[STATE.loggedIn]._pendingImgObj = input.files[0];
     document.getElementById('prof-img-preview').innerHTML =
       `<img src="${e.target.result}" alt="미리보기" style="max-width:100%;border-radius:10px;"/>`;
   };
   reader.readAsDataURL(input.files[0]);
 }
 
-function saveProfile() {
+/* ── 기관 소개 저장 → Firebase ── */
+async function saveProfile() {
   const id   = STATE.loggedIn;
   const desc = document.getElementById('prof-desc-input').value.trim();
   if (!STATE.profiles[id]) STATE.profiles[id] = {};
-  STATE.profiles[id].desc = desc;
-  if (STATE.profiles[id]._pendingImg) {
-    STATE.profiles[id].imgData = STATE.profiles[id]._pendingImg;
-    delete STATE.profiles[id]._pendingImg;
+
+  showToast('🌿 저장 중...');
+
+  try {
+    let imgUrl = STATE.profiles[id].imgUrl || null;
+
+    // 새 사진이 있으면 Storage에 업로드
+    if (STATE.profiles[id]._pendingImgObj) {
+      const imgRef = ref(storage, `profiles/${id}/photo`);
+      await uploadBytes(imgRef, STATE.profiles[id]._pendingImgObj);
+      imgUrl = await getDownloadURL(imgRef);
+      delete STATE.profiles[id]._pendingImgObj;
+    }
+
+    // Firestore에 저장
+    await setDoc(doc(db, 'profiles', id), { desc, imgUrl });
+    STATE.profiles[id] = { desc, imgUrl };
+
+    buildList();
+    showToast('✅ 기관 소개가 저장되었습니다');
+  } catch (e) {
+    console.error(e);
+    showToast('⚠️ 저장 실패: ' + e.message);
   }
-  buildList();
-  showToast('✅ 기관 소개가 저장되었습니다');
 }
 
-function deleteProfileImg() {
+/* ── 기관 사진 삭제 → Firebase ── */
+async function deleteProfileImg() {
   const id = STATE.loggedIn;
-  if (STATE.profiles[id]) {
-    delete STATE.profiles[id].imgData;
-    delete STATE.profiles[id]._pendingImg;
+  try {
+    const imgRef = ref(storage, `profiles/${id}/photo`);
+    await deleteObject(imgRef).catch(() => {});
+    const prof = STATE.profiles[id] || {};
+    prof.imgUrl = null;
+    delete prof._pendingImgObj;
+    await setDoc(doc(db, 'profiles', id), { desc: prof.desc || '', imgUrl: null });
+    STATE.profiles[id] = prof;
+    document.getElementById('prof-img-input').value = '';
+    renderProfileAdmin();
+    buildList();
+    showToast('🗑️ 사진이 삭제되었습니다');
+  } catch (e) {
+    showToast('⚠️ 삭제 실패: ' + e.message);
   }
-  document.getElementById('prof-img-input').value = '';
-  renderProfileAdmin();
-  buildList();
-  showToast('🗑️ 사진이 삭제되었습니다');
 }
 
 window.addEventListener('resize', () => {
   if (document.getElementById('page-map').classList.contains('active')) renderMarkerOverlay();
 });
 
+// ─── 전역 함수 등록 (HTML onclick에서 사용) ──────────────
+window.showTab = showTab;
+window.setFilter = setFilter;
+window.setListFilter = setListFilter;
+window.selectCenter = selectCenter;
+window.closeDetail = closeDetail;
+window.callCenter = callCenter;
+window.closeCallModal = closeCallModal;
+window.changeZoom = changeZoom;
+window.resetMap = resetMap;
+window.openDirections = openDirections;
+window.closeDirections = closeDirections;
+window.findRoute = findRoute;
+window.openProfile = openProfile;
+window.closeProfile = closeProfile;
+window.doLogin = doLogin;
+window.doLogout = doLogout;
+window.adjustSlot = adjustSlot;
+window.onSlotInput = onSlotInput;
+window.saveSlot = saveSlot;
+window.handleFile = handleFile;
+window.submitPost = submitPost;
+window.deletePost = deletePost;
+window.handleProfileImg = handleProfileImg;
+window.saveProfile = saveProfile;
+window.deleteProfileImg = deleteProfileImg;
+window.onMapLoaded = onMapLoaded;
+window.onMapError = onMapError;
+
 // ─── INIT ─────────────────────────────────────────────
-buildSidebar();
-buildList();
-loadStaticMap();
+loadAllFromFirebase().then(() => {
+  buildSidebar();
+  buildList();
+  loadStaticMap();
+});
