@@ -38,7 +38,7 @@
         <span>🌿 지도를 불러오는 중...</span>
       </div>
       <img id="static-map-img" src="" alt="향남지구 지도" style="opacity:0"
-           onload="onMapLoaded()" onerror="onMapError()"/>
+           onload="onMapLoaded()" onerror="if(typeof onMapError==='function') onMapError()"/>
 
       <!-- 마커 오버레이 -->
       <div id="marker-layer"></div>
