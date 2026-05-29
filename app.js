@@ -2,6 +2,7 @@
 //  ★ 네이버 클라우드 플랫폼 Client ID
 // ═══════════════════════════════════════════════════════
 const NAVER_CLIENT_ID = 'z7obv9rdd3';
+const NAVER_CLIENT_SECRET = 'hF2rGsMfrbIC26IDf93E6Tp1O93YFvj0NtRwWMWj';
 
 const API = {
   staticMap:    'https://naveropenapi.apigw.ntruss.com/map-static/v2/raster',
@@ -92,7 +93,6 @@ function buildMapUrl(lat, lng, zoom, w, h) {
   visible.forEach(c => {
     url += '&markers=type:d|size:mid|pos:' + c.lng + '%20' + c.lat + '|color:' + colorMap[c.type];
   });
-  url += '&X-NCP-APIGW-API-KEY-ID=' + NAVER_CLIENT_ID;
   return url;
 }
 
@@ -105,17 +105,31 @@ function buildMiniMapUrl(lat, lng) {
     + '&X-NCP-APIGW-API-KEY-ID=' + NAVER_CLIENT_ID;
 }
 
-function loadStaticMap(lat, lng) {
+async function loadStaticMap(lat, lng) {
   const area = document.getElementById('map-area');
   const img  = document.getElementById('static-map-img');
   const w = area.clientWidth || 800;
   const h = area.clientHeight || 600;
   const clat = lat || STATE.centerLat;
   const clng = lng || STATE.centerLng;
-  if (NAVER_CLIENT_ID === 'YOUR_NAVER_CLIENT_ID') { showMapFallback(); return; }
   document.getElementById('map-loading').style.display = 'flex';
   img.style.opacity = '0';
-  img.src = buildMapUrl(clat, clng, STATE.zoom, w, h);
+  const url = buildMapUrl(clat, clng, STATE.zoom, w, h);
+  try {
+    const res = await fetch(url, {
+      headers: {
+        'X-NCP-APIGW-API-KEY-ID': NAVER_CLIENT_ID,
+        'X-NCP-APIGW-API-KEY': NAVER_CLIENT_SECRET
+      }
+    });
+    const blob = await res.blob();
+    img.src = URL.createObjectURL(blob);
+    img.style.opacity = '1';
+    document.getElementById('map-loading').style.display = 'none';
+    renderMarkerOverlay();
+  } catch (e) {
+    onMapError();
+  }
 }
 
 function onMapLoaded() {
